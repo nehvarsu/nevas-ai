@@ -2,22 +2,23 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { Activity, BarChart3, ShieldAlert, Smartphone } from "lucide-react";
+import Mode1ConsumerApp from "@/components/Mode1ConsumerApp";
 import Mode2ASimulator from "@/components/Mode2ASimulator";
+import { resolveDemoPersonas } from "@/lib/checkupScorer";
 import {
   DEFAULT_POLICY_PARAMS,
   optimizePolicies,
   PolicyParams,
   ScoredPayload,
-  ScoredUser,
 } from "@/lib/optimizer";
 
-type AppMode = "executive" | "consumer";
+type AppMode = "consumer" | "executive";
 type ExecTab = "simulator" | "triage";
 
 export default function HomePage() {
-  const [mode, setMode] = useState<AppMode>("executive");
+  const [mode, setMode] = useState<AppMode>("consumer");
   const [execTab, setExecTab] = useState<ExecTab>("simulator");
-  const [users, setUsers] = useState<ScoredUser[]>([]);
+  const [payload, setPayload] = useState<ScoredPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [params, setParams] = useState<PolicyParams>(DEFAULT_POLICY_PARAMS);
@@ -29,9 +30,9 @@ export default function HomePage() {
         if (!res.ok) throw new Error(`HTTP ${res.status} loading scored_users.json`);
         return res.json();
       })
-      .then((payload: ScoredPayload) => {
+      .then((data: ScoredPayload) => {
         if (!active) return;
-        setUsers(payload.users ?? []);
+        setPayload(data);
         setLoading(false);
       })
       .catch((err: Error) => {
@@ -44,10 +45,17 @@ export default function HomePage() {
     };
   }, []);
 
+  const users = payload?.users ?? [];
+
   const optimization = useMemo(() => {
     if (users.length === 0) return null;
     return optimizePolicies(users, params);
   }, [users, params]);
+
+  const personas = useMemo(() => {
+    if (!payload) return { coldStart: null, trusted: null, tipping: null, fraud: null };
+    return resolveDemoPersonas(payload);
+  }, [payload]);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -114,9 +122,17 @@ export default function HomePage() {
           </div>
         )}
 
+        {!loading && !error && optimization && mode === "consumer" && (
+          <Mode1ConsumerApp
+            personas={personas}
+            tTipping={optimization.bestNevas.tTipping ?? 0.2}
+            tFraud={optimization.bestNevas.tFraud}
+            onJumpToExecutive={() => setMode("executive")}
+          />
+        )}
+
         {!loading && !error && optimization && mode === "executive" && (
           <div className="space-y-5">
-            {/* Mode 2 Sub-Tabs */}
             <div className="flex gap-2 border-b border-slate-800 pb-3">
               <button
                 onClick={() => setExecTab("simulator")}
@@ -163,34 +179,6 @@ export default function HomePage() {
                 </p>
               </div>
             )}
-          </div>
-        )}
-
-        {!loading && !error && optimization && mode === "consumer" && (
-          <div className="mx-auto max-w-md rounded-3xl border border-slate-800 bg-slate-900/80 p-6 text-center shadow-2xl">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
-              <Smartphone className="h-6 w-6" />
-            </div>
-            <h2 className="mt-4 text-lg font-semibold text-white">
-              Mode 1: NeVAS Consumer Companion (Day 5)
-            </h2>
-            <p className="mt-2 text-xs leading-relaxed text-slate-400">
-              Live cross-mode policy sync is already wired from DecisionOS:
-            </p>
-            <div className="mt-4 flex justify-center gap-3 text-xs">
-              <span className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-amber-300">
-                Checkup ≥ {optimization.bestNevas.tTipping?.toFixed(2)}
-              </span>
-              <span className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-1.5 text-rose-300">
-                Step-Up ≥ {optimization.bestNevas.tFraud.toFixed(2)}
-              </span>
-            </div>
-            <button
-              onClick={() => setMode("executive")}
-              className="mt-5 w-full rounded-xl bg-sky-400 py-2.5 text-xs font-semibold text-slate-950 transition hover:bg-sky-300"
-            >
-              Back to Mode 2A Executive Simulator
-            </button>
           </div>
         )}
       </main>
