@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Activity, BarChart3, ShieldAlert, Smartphone } from "lucide-react";
 import Mode1ConsumerApp from "@/components/Mode1ConsumerApp";
 import Mode2ASimulator from "@/components/Mode2ASimulator";
+import Mode2BTriage from "@/components/Mode2BTriage";
 import { resolveDemoPersonas } from "@/lib/checkupScorer";
 import {
   DEFAULT_POLICY_PARAMS,
@@ -154,7 +155,7 @@ export default function HomePage() {
                 }`}
               >
                 <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
-                Mode 2B · AI Ops Triage & Governance (Day 6)
+                Mode 2B · AI Ops Triage & Governance
               </button>
             </div>
 
@@ -165,19 +166,12 @@ export default function HomePage() {
                 result={optimization}
               />
             ) : (
-              <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-8 text-center">
-                <h3 className="text-base font-semibold text-white">
-                  Mode 2B: AI Ops Triage & Segment Friction Monitor
-                </h3>
-                <p className="mt-2 text-sm text-slate-400">
-                  Scheduled for Day 6 — will surface the{" "}
-                  <span className="font-semibold text-rose-300">
-                    {optimization.bestNevas.blockedCasesPortfolio.toLocaleString()}
-                  </span>{" "}
-                  flagged cases under current policy (t_fraud ={" "}
-                  {optimization.bestNevas.tFraud.toFixed(2)}) with SHAP + Gemini Investigator Briefs.
-                </p>
-              </div>
+              <Mode2BTriage
+                users={users}
+                tTipping={optimization.bestNevas.tTipping ?? 0.2}
+                tFraud={optimization.bestNevas.tFraud}
+                params={params}
+              />
             )}
           </div>
         )}

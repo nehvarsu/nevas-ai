@@ -14,6 +14,15 @@ interface ConsumerPlanResponse {
   recommendedPerk: string;
 }
 
+interface InvestigatorBriefResponse {
+  source: "gemini" | "fallback";
+  summary: string;
+  riskRationale: string[];
+  recommendedDisposition: "Block" | "Route to Checkup" | "Approve";
+  confidence: "High" | "Medium" | "Low";
+  nextAction: string;
+}
+
 function buildFallbackPlan(
   readinessScore: number,
   drivers: Array<{ label: string; detail: string }>,
@@ -81,11 +90,157 @@ function buildFallbackPlan(
   };
 }
 
-export async function POST(req: Request) {
-  let fallback = buildFallbackPlan(62, [], "Member");
+function buildFallbackBrief(
+  userId: string,
+  pFraud: number,
+  pTipping: number,
+  isNewUser: boolean,
+  drivers: Array<{ label: string; shapValue: number }>
+): InvestigatorBriefResponse {
+  const highFraud = pFraud >= 0.7;
+  const recommendedDisposition = highFraud
+    ? "Block"
+    : pTipping >= 0.35
+    ? "Route to Checkup"
+    : "Approve";
 
+  return {
+    source: "fallback",
+    summary: `Account ${userId} (${
+      isNewUser ? "Day-1 Cold-Start" : "Returning Member"
+    }) flagged at ${Math.round(pFraud * 100)}% fraud probability and ${Math.round(
+      pTipping * 100
+    )}% tipping-point probability.`,
+    riskRationale:
+      drivers.length > 0
+        ? drivers
+            .slice(0, 3)
+            .map(
+              (d) =>
+                `${d.label} (${d.shapValue >= 0 ? "+" : ""}${d.shapValue.toFixed(
+                  2
+                )} SHAP contribution)`
+            )
+        : ["Elevated session velocity and device/account risk anomaly."],
+    recommendedDisposition,
+    confidence: highFraud ? "High" : "Medium",
+    nextAction:
+      recommendedDisposition === "Block"
+        ? "Hold instant stipend disbursement and require government ID step-up verification."
+        : recommendedDisposition === "Route to Checkup"
+        ? "Clear fraud hold and route member to the 60-Second Preventive Checkup."
+        : "Approve payout and log as false-positive calibration feedback.",
+  };
+}
+
+async function callGeminiJson(apiKey: string, prompt: string) {
+  const res = await fetch(
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.3,
+          responseMimeType: "application/json",
+        },
+      }),
+    }
+  );
+
+  if (!res.ok) {
+    const errText = await res.text();
+    console.error(`[/api/gemini] HTTP ${res.status}:`, errText);
+    return null;
+  }
+
+  const data = await res.json();
+  const rawText: string | undefined =
+    data?.candidates?.[0]?.content?.parts?.[0]?.text;
+
+  if (!rawText) return null;
+  return JSON.parse(rawText);
+}
+
+export async function POST(req: Request) {
   try {
     const body = await req.json();
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+
+    // --- MODE 2B: AI OPS INVESTIGATOR BRIEF ---
+    if (body?.mode === "investigator") {
+      const {
+        userId = "NV_UNKNOWN",
+        customerTier = "Standard",
+        isNewUser = false,
+        pFraud = 0.65,
+        pTipping = 0.15,
+        pTrusted = 0.2,
+        tFraud = 0.5,
+        estimatedExposure = 650,
+        drivers = [],
+      } = body;
+
+      const fallback = buildFallbackBrief(
+        userId,
+        pFraud,
+        pTipping,
+        isNewUser,
+        drivers
+      );
+
+      if (!apiKey) return NextResponse.json(fallback);
+
+      const driverLines = (
+        drivers as Array<{ label: string; shapValue: number }>
+      )
+        .map(
+          (d, i) =>
+            `${i + 1}. ${d.label}: SHAP ${
+              d.shapValue >= 0 ? "+" : ""
+            }${d.shapValue.toFixed(2)}`
+        )
+        .join("\n");
+
+      const prompt = `You are a Senior Trust & Safety / Risk Operations AI Investigator for NeVAS AI.
+Write a concise, evidence-grounded investigator brief for this flagged account:
+- Account ID: ${userId} (${isNewUser ? "Day-1 New User" : "Returning Member"}, ${customerTier} Tier)
+- Model Probabilities: Fraud=${Math.round(pFraud * 100)}%, Tipping=${Math.round(
+        pTipping * 100
+      )}%, Trusted=${Math.round(pTrusted * 100)}%
+- Active Fraud Threshold (t_fraud): ${Math.round(tFraud * 100)}%
+- Estimated Dollar Exposure: $${estimatedExposure}
+- Top SHAP Risk Drivers:\n${driverLines || "Elevated risk score"}
+
+Return ONLY valid JSON (no markdown fences) matching this exact schema:
+{
+  "summary": "2 concise sentences explaining why this account crossed t_fraud and whether it looks like true abuse or a borderline/stressed member",
+  "riskRationale": ["bullet 1 referencing a specific SHAP signal", "bullet 2 referencing a specific SHAP signal", "bullet 3 on cohort/exposure context"],
+  "recommendedDisposition": "Block" | "Route to Checkup" | "Approve",
+  "confidence": "High" | "Medium" | "Low",
+  "nextAction": "1 concrete operational next step for the analyst"
+}`;
+
+      const parsed = await callGeminiJson(apiKey, prompt);
+      if (!parsed?.summary || !Array.isArray(parsed?.riskRationale)) {
+        return NextResponse.json(fallback);
+      }
+
+      return NextResponse.json({
+        source: "gemini",
+        summary: parsed.summary,
+        riskRationale: parsed.riskRationale.slice(0, 3),
+        recommendedDisposition: parsed.recommendedDisposition ?? fallback.recommendedDisposition,
+        confidence: parsed.confidence ?? "Medium",
+        nextAction: parsed.nextAction ?? fallback.nextAction,
+      } satisfies InvestigatorBriefResponse);
+    }
+
+    // --- MODE 1: CONSUMER PREVENTIVE ACTION PLAN ---
     const {
       readinessScore = 62,
       pTipping = 0.35,
@@ -93,11 +248,9 @@ export async function POST(req: Request) {
       personaLabel = "Day-1 Member",
     } = body ?? {};
 
-    fallback = buildFallbackPlan(readinessScore, drivers, personaLabel);
-
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    const fallback = buildFallbackPlan(readinessScore, drivers, personaLabel);
     if (!apiKey) {
-      console.error("[/api/gemini] GEMINI_API_KEY is missing from web/.env.local");
+      console.error("[/api/gemini] GEMINI_API_KEY is missing");
       return NextResponse.json(fallback);
     }
 
@@ -123,42 +276,8 @@ Return ONLY valid JSON (no markdown fences) matching this exact schema:
   "recommendedPerk": "1-line tailored NeVAS ecosystem perk bundle"
 }`;
 
-    const res = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.4,
-            responseMimeType: "application/json",
-          },
-        }),
-      }
-    );
-
-    if (!res.ok) {
-      const errText = await res.text();
-      console.error(`[/api/gemini] HTTP ${res.status}:`, errText);
-      return NextResponse.json(fallback);
-    }
-
-    const data = await res.json();
-    const rawText: string | undefined =
-      data?.candidates?.[0]?.content?.parts?.[0]?.text;
-
-    if (!rawText) {
-      console.error("[/api/gemini] Empty response text:", JSON.stringify(data));
-      return NextResponse.json(fallback);
-    }
-
-    const parsed = JSON.parse(rawText);
+    const parsed = await callGeminiJson(apiKey, prompt);
     if (!parsed?.headline || !Array.isArray(parsed?.steps)) {
-      console.error("[/api/gemini] Unexpected JSON shape:", rawText);
       return NextResponse.json(fallback);
     }
 
@@ -171,6 +290,6 @@ Return ONLY valid JSON (no markdown fences) matching this exact schema:
     } satisfies ConsumerPlanResponse);
   } catch (err) {
     console.error("[/api/gemini] Unexpected error:", err);
-    return NextResponse.json(fallback);
+    return NextResponse.json(buildFallbackPlan(62, [], "Member"));
   }
 }
